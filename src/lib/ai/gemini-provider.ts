@@ -125,23 +125,26 @@ const CLASSROOM_NOTICE_SCHEMA: Schema = {
 
 const TIMETABLE_EXTRACTION_PROMPT = `You are a precision academic timetable parser. Analyze the 2D grid structure of this college timetable image or PDF carefully.
 
-RULES:
+CRITICAL SPATIAL ALIGNMENT & MERGED CELL RULES:
 1. TIME SLOTS & 24-HOUR FORMAT:
-   - First extract every column/row period header in order into "time_slots" using 24-hour HH:MM format.
+   - First extract every column/row period header left-to-right into "time_slots" using 24-hour HH:MM format.
    - In morning-to-evening college timetables (e.g. 7:45 AM to 6:20 PM), afternoon hours 1:00 through 6:59 are ALWAYS PM (13:00 through 18:59): e.g. 12:35-1:30 => 12:35 to 13:30, 1:30-2:25 => 13:30 to 14:25, 2:25-3:20 => 14:25 to 15:20.
    - Days: MON=1, TUE=2, WED=3, THU=4, FRI=5, SAT=6, SUN=7.
 
-2. MERGED MULTI-PERIOD CELLS (LABS / PRACTICALS):
-   - Inspect horizontal and vertical grid lines! When a cell spans two consecutive period columns without a vertical divider between them (common for 2-hour practical/lab sessions), set start_time to the start of the FIRST spanned column and end_time to the end of the LAST spanned column (e.g., 07:45-09:35 or 09:50-11:40).
+2. VERTICAL BORDER COLUMN ALIGNMENT (DO NOT SHIFT COLUMNS):
+   - Do NOT assume the N-th box in a row is column N! Trace EVERY cell's LEFT vertical border and RIGHT vertical border STRAIGHT UP to the header row!
+   - A multi-batch practical/lab box (containing lines like "<SUBJECT> <PROF> <ROOM> <BATCH>") is typically merged across TWO consecutive period columns with NO vertical divider line inside it (about 2 hours total): its LEFT border aligns with the first column and its RIGHT border aligns with the second column (e.g., 07:45-09:35, 09:50-11:40, 12:35-14:25, or 14:25-16:15).
+   - Because that merged lab box occupies BOTH columns (e.g. col 1+2 = 07:45-09:35), the VERY NEXT box to its right aligns with column 3 (e.g. 09:50-10:45), NOT column 2!
+   - Always set start_time to the header under the cell's LEFT border and end_time to the header under the cell's RIGHT border.
 
-3. CELL NOTATION PATTERNS (CRITICAL FOR ROOMS & ELECTIVES):
+3. CELL NOTATION PATTERNS (ROOMS & ELECTIVES):
    - Common lecture (typically 2 lines): Line 1 = SUBJECT (e.g., "CC"), Line 2 = "PROF ROOM" (e.g., "VKP W405" => professor_initials="VKP", original_room="W405", class_type="lecture", is_common_to_all=true).
    - Multi-elective lecture cell (multiple elective choices stacked in one cell, often formatted as "<ELECTIVE> ." on one line and "<PROF> <ROOM>" on the next line):
      * Emit a SEPARATE "lecture" session for each elective in that cell.
      * Set elective_group_code to that elective abbreviation (do NOT hardcode names; extract whatever elective codes exist), professor_initials, original_room, is_common_to_all=false, and applicable_elective_lab_batches=[].
    - Lab / practical lines (typically 4 tokens on one line: "<SUBJECT> <PROF> <ROOM> <BATCH>"):
      * ALWAYS extract original_room (alphanumeric room codes like "W5066", "W507", "W408A", "W5013", "D103"). Never omit the room number when a room token is present!
-     * Emit a SEPARATE "practical" session for each line in the cell.
+     * Emit a SEPARATE "practical" session for each line in the cell, all sharing the exact same merged start_time and end_time of that cell.
      * Distinguish ELECTIVE lab batches vs COMMON lab batches:
        - If the batch token corresponds to an elective (for example, prefixed with an elective code + number such as "DL3", "DL1", "HCI2", "MAP1", "GT2"), set class_type="practical", elective_group_code to that elective's code (e.g., "DL"), applicable_elective_lab_batches=["DL3"], applicable_common_lab_batches=[], and is_common_to_all=false.
        - If the batch token is a common-subject lab batch (such as "A1", "A2", "A3", "B1"), set class_type="practical", elective_group_code=null, applicable_common_lab_batches=["A1"], applicable_elective_lab_batches=[], and is_common_to_all=false.
@@ -186,7 +189,7 @@ export class GeminiExtractionProvider implements AIExtractionProvider {
 
     for (const modelName of candidateModels) {
       const timeoutMs =
-        modelName === DEFAULT_FAST_MODEL ? 45000 : 25000;
+        modelName === DEFAULT_FAST_MODEL ? 50000 : 25000;
 
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -210,7 +213,7 @@ export class GeminiExtractionProvider implements AIExtractionProvider {
               temperature: 0.1,
               responseMimeType: "application/json",
               responseSchema: schema,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
               abortSignal: AbortSignal.timeout(timeoutMs),
             },
           });

@@ -311,13 +311,18 @@ export function parseAndNormalizeTimetableExtraction(
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
   // If time_slots were extracted and a single-period practical (< 80 mins) sits right before
-  // a back-to-back contiguous slot (0-min gap) that has no sessions on that day, extend it to span both periods.
+  // a back-to-back contiguous slot (0-min gap) that has no sessions on that day,
+  // extend ALL practical sessions sharing that cell together to span both periods.
   if (timeSlots.length >= 2) {
-    let extendedAny = false;
+    const extensions = new Map<string, string>();
+
     for (const s of normalizedSessions) {
       if (s.class_type !== "practical") continue;
       const dur = toMinutes(s.end_time) - toMinutes(s.start_time);
       if (dur >= 80) continue;
+
+      const cellKey = `${s.day_of_week}::${s.start_time}::${s.end_time}`;
+      if (extensions.has(cellKey)) continue;
 
       const slotIdx = timeSlots.findIndex(
         (slot) => slot.start_time === s.start_time && slot.end_time === s.end_time
@@ -334,11 +339,19 @@ export function parseAndNormalizeTimetableExtraction(
           other.end_time > nextSlot.start_time
       );
       if (!nextSlotOccupied) {
-        s.end_time = nextSlot.end_time;
-        extendedAny = true;
+        extensions.set(cellKey, nextSlot.end_time);
       }
     }
-    if (extendedAny) {
+
+    if (extensions.size > 0) {
+      for (const s of normalizedSessions) {
+        if (s.class_type !== "practical") continue;
+        const cellKey = `${s.day_of_week}::${s.start_time}::${s.end_time}`;
+        const newEnd = extensions.get(cellKey);
+        if (newEnd) {
+          s.end_time = newEnd;
+        }
+      }
       warnings.push(
         "Extended single-period practical sessions into their contiguous empty second period (2-hour lab blocks). Please confirm timings in the preview."
       );
