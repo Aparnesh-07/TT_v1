@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 export function verifyScriptSecret(request: Request): boolean {
-  const expected = process.env.CRON_SECRET;
+  const expected = process.env.CRON_SECRET?.trim();
   if (!expected) return false;
 
   const authHeader = request.headers.get("authorization") ?? "";

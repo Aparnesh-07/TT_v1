@@ -14,12 +14,17 @@ var TIMEZONE = "Asia/Kolkata";
 
 function getConfig_() {
   var props = PropertiesService.getScriptProperties();
-  var baseUrl = (props.getProperty("APP_BASE_URL") || "").replace(/\/+$/, "");
-  var secret = props.getProperty("CRON_SECRET") || "";
+  var baseUrl = (props.getProperty("APP_BASE_URL") || "").trim().replace(/\/+$/, "");
+  var secret = (props.getProperty("CRON_SECRET") || "").trim();
 
   if (!baseUrl || !secret) {
     throw new Error(
       "Missing Script Properties: set APP_BASE_URL and CRON_SECRET in Project Settings."
+    );
+  }
+  if (baseUrl.indexOf("https://") !== 0 && baseUrl.indexOf("http://localhost") !== 0) {
+    throw new Error(
+      "APP_BASE_URL must start with https:// (an http:// redirect strips the Authorization header)."
     );
   }
   return { baseUrl: baseUrl, secret: secret };
