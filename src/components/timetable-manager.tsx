@@ -137,6 +137,46 @@ export function TimetableManager({
   const [error, setError] = React.useState<string | null>(null);
   const [success, setSuccess] = React.useState<string | null>(null);
 
+  // Quick bulk time-slot remap state for fixing shifted columns in preview
+  const [remapDay, setRemapDay] = React.useState<number>(0); // 0 = all days
+  const [remapFromStart, setRemapFromStart] = React.useState("13:30");
+  const [remapFromEnd, setRemapFromEnd] = React.useState("15:20");
+  const [remapToStart, setRemapToStart] = React.useState("12:35");
+  const [remapToEnd, setRemapToEnd] = React.useState("14:25");
+
+  function handleBulkTimeRemap() {
+    if (!draft) return;
+    if (!remapFromStart || !remapFromEnd || !remapToStart || !remapToEnd) return;
+    if (remapToEnd <= remapToStart) {
+      setError("Target end time must be after target start time.");
+      return;
+    }
+    let changed = 0;
+    const updated = draft.sessions.map((s) => {
+      const dayMatches = remapDay === 0 || s.day_of_week === remapDay;
+      if (
+        dayMatches &&
+        s.start_time === remapFromStart &&
+        s.end_time === remapFromEnd
+      ) {
+        changed++;
+        return {
+          ...s,
+          start_time: remapToStart,
+          end_time: remapToEnd,
+        };
+      }
+      return s;
+    });
+    if (changed === 0) {
+      setError("No sessions matched that day and source time range.");
+      return;
+    }
+    setError(null);
+    setDraft({ ...draft, sessions: updated });
+    setSuccess(`Updated timing on ${changed} matching session(s).`);
+  }
+
   async function handleExtract(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!selectedFile) {
@@ -743,6 +783,78 @@ export function TimetableManager({
                   </Button>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  {/* Bulk Time Remap helper for quick column-shift fixes */}
+                  <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-2">
+                    <div className="text-xs font-medium text-foreground">
+                      Quick Time-Slot Remap (fix shifted columns across multiple rows at once)
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-6 items-end">
+                      <div>
+                        <Label htmlFor="remap-day" className="text-xs">Day</Label>
+                        <Select
+                          id="remap-day"
+                          value={remapDay}
+                          onChange={(e) => setRemapDay(Number(e.target.value))}
+                          className="min-h-9 text-xs"
+                        >
+                          <option value={0}>All days</option>
+                          {Object.entries(DAY_LABELS).map(([num, label]) => (
+                            <option key={num} value={num}>
+                              {label}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <Label htmlFor="remap-fs" className="text-xs">From Start</Label>
+                        <Input
+                          id="remap-fs"
+                          type="time"
+                          value={remapFromStart}
+                          onChange={(e) => setRemapFromStart(e.target.value)}
+                          className="min-h-9 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="remap-fe" className="text-xs">From End</Label>
+                        <Input
+                          id="remap-fe"
+                          type="time"
+                          value={remapFromEnd}
+                          onChange={(e) => setRemapFromEnd(e.target.value)}
+                          className="min-h-9 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="remap-ts" className="text-xs">To Start</Label>
+                        <Input
+                          id="remap-ts"
+                          type="time"
+                          value={remapToStart}
+                          onChange={(e) => setRemapToStart(e.target.value)}
+                          className="min-h-9 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <Label htmlFor="remap-te" className="text-xs">To End</Label>
+                        <Input
+                          id="remap-te"
+                          type="time"
+                          value={remapToEnd}
+                          onChange={(e) => setRemapToEnd(e.target.value)}
+                          className="min-h-9 text-xs"
+                        />
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={handleBulkTimeRemap}
+                        className="min-h-9"
+                      >
+                        Apply Remap
+                      </Button>
+                    </div>
+                  </div>
                   {draft.sessions.map((session, idx) => {
                     const isUncertain =
                       session.confidence !== "high" ||

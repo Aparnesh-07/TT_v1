@@ -358,6 +358,16 @@ export function parseAndNormalizeTimetableExtraction(
     }
   }
 
+  // Sort sessions chronologically by weekday, start time, end time, and subject
+  normalizedSessions.sort((a, b) => {
+    if (a.day_of_week !== b.day_of_week) return a.day_of_week - b.day_of_week;
+    const startCmp = a.start_time.localeCompare(b.start_time);
+    if (startCmp !== 0) return startCmp;
+    const endCmp = a.end_time.localeCompare(b.end_time);
+    if (endCmp !== 0) return endCmp;
+    return a.subject_abbreviation.localeCompare(b.subject_abbreviation);
+  });
+
   // Derive or enrich elective_groups & common_lab_batches from sessions if omitted
   const electiveGroupMap = new Map<
     string,

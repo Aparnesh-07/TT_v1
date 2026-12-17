@@ -30,8 +30,9 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
         properties: {
           start_time: { type: Type.STRING },
           end_time: { type: Type.STRING },
+          is_empty_break_column: { type: Type.BOOLEAN },
         },
-        required: ["start_time", "end_time"],
+        required: ["start_time", "end_time", "is_empty_break_column"],
       },
     },
     elective_groups: {
@@ -126,8 +127,9 @@ const CLASSROOM_NOTICE_SCHEMA: Schema = {
 const TIMETABLE_EXTRACTION_PROMPT = `You are a precision academic timetable parser. Analyze the 2D grid structure of this college timetable image or PDF carefully.
 
 CRITICAL SPATIAL ALIGNMENT & MERGED CELL RULES:
-1. TIME SLOTS & 24-HOUR FORMAT:
+1. TIME SLOTS & BREAK COLUMNS (24-HOUR FORMAT):
    - First extract every column/row period header left-to-right into "time_slots" using 24-hour HH:MM format.
+   - Set "is_empty_break_column": true ONLY for columns that are completely blank on EVERY single weekday row (such as a lunch/recess column).
    - In morning-to-evening college timetables (e.g. 7:45 AM to 6:20 PM), afternoon hours 1:00 through 6:59 are ALWAYS PM (13:00 through 18:59): e.g. 12:35-1:30 => 12:35 to 13:30, 1:30-2:25 => 13:30 to 14:25, 2:25-3:20 => 14:25 to 15:20.
    - Days: MON=1, TUE=2, WED=3, THU=4, FRI=5, SAT=6, SUN=7.
 
@@ -135,6 +137,7 @@ CRITICAL SPATIAL ALIGNMENT & MERGED CELL RULES:
    - Do NOT assume the N-th box in a row is column N! Trace EVERY cell's LEFT vertical border and RIGHT vertical border STRAIGHT UP to the header row!
    - A multi-batch practical/lab box (containing lines like "<SUBJECT> <PROF> <ROOM> <BATCH>") is typically merged across TWO consecutive period columns with NO vertical divider line inside it (about 2 hours total): its LEFT border aligns with the first column and its RIGHT border aligns with the second column (e.g., 07:45-09:35, 09:50-11:40, 12:35-14:25, or 14:25-16:15).
    - Because that merged lab box occupies BOTH columns (e.g. col 1+2 = 07:45-09:35), the VERY NEXT box to its right aligns with column 3 (e.g. 09:50-10:45), NOT column 2!
+   - Likewise, when there is ONE empty break column (e.g. a blank lunch column between morning and afternoon), do NOT count that blank column twice and shift afternoon classes into the following period — align every day's afternoon cells strictly to the header column directly above their vertical borders!
    - Always set start_time to the header under the cell's LEFT border and end_time to the header under the cell's RIGHT border.
 
 3. CELL NOTATION PATTERNS (ROOMS & ELECTIVES):
