@@ -2,9 +2,20 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { isSupabaseConfigured } from "@/lib/env";
 
-const PUBLIC_PATHS = ["/login", "/auth/callback", "/api/cron/daily-email", "/api/health"];
+const PUBLIC_PATHS = [
+  "/login",
+  "/auth/callback",
+  "/api/email/daily",
+  "/api/health",
+];
 
-function isPublicPath(pathname: string): boolean {
+function isPublicPath(pathname: string, request: NextRequest): boolean {
+  if (
+    pathname === "/api/email/test" &&
+    request.headers.get("authorization")?.startsWith("Bearer ")
+  ) {
+    return true;
+  }
   return PUBLIC_PATHS.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
   );
@@ -44,7 +55,7 @@ export async function updateSession(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
 
-  if (!user && !isPublicPath(pathname)) {
+  if (!user && !isPublicPath(pathname, request)) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

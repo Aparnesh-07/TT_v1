@@ -1,11 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { loadNoticesWithMappings } from "@/lib/classroom/persistence";
 import { buildDailySchedulePlan } from "@/lib/email/daily-schedule";
-import {
-  sendEmailWithResend,
-  type SendEmailInput,
-  type SendEmailOutput,
-} from "@/lib/email/resend";
 import { renderDailyEmail } from "@/lib/email/template";
 import { getZonedParts, parseTimeToMinutes } from "@/lib/time/tz";
 import { loadActiveTimetableBundle } from "@/lib/timetable/persistence";
@@ -14,7 +9,8 @@ import type {
   SubmissionRecord,
 } from "@/types/database";
 
-const DELIVERY_WINDOW_MINUTES = 15;
+// Google Apps Script time-driven triggers atHour(7) fire within the 07:00-07:59 window.
+const DELIVERY_WINDOW_MINUTES = 60;
 
 export function isWithinDeliveryWindow(
   now: Date,
@@ -71,28 +67,38 @@ export function isWithinDeliveryWindow(
   };
 }
 
-export interface DispatchUserOutcome {
+export interface PreparedEmailPayload {
+  logId: string;
   userId: string;
-  status:
-    | "sent"
-    | "no_classes"
-    | "skipped_weekend"
-    | "skipped_window"
-    | "already_sent"
-    | "failed";
-  detail?: string;
+  recipient: string;
+  subject: string;
+  html: string;
+  text: string;
+  kind: "classes" | "no_classes";
+  dateIso: string;
+  classCount: number;
+  submissionCount: number;
 }
 
-export async function dispatchDailyEmailForUser(params: {
+export type PrepareDailyOutcome =
+  | {
+      status: "ready";
+      delivery: PreparedEmailPayload;
+    }
+  | {
+      status: "skipped_weekend" | "skipped_window" | "already_sent" | "failed";
+      userId: string;
+      detail?: string;
+    };
+
+export async function prepareDailyEmailForUser(params: {
   admin: SupabaseClient;
   preferences: StudentPreferencesRecord;
   now?: Date;
   forceWindow?: boolean;
-  sendFn?: (input: SendEmailInput) => Promise<SendEmailOutput>;
-}): Promise<DispatchUserOutcome> {
+}): Promise<PrepareDailyOutcome> {
   const { admin, preferences, forceWindow = false } = params;
   const now = params.now ?? new Date();
-  const sendFn = params.sendFn ?? sendEmailWithResend;
 
   const check = isWithinDeliveryWindow(now, preferences);
   if (!check.shouldRun && !forceWindow) {
@@ -103,6 +109,18 @@ export async function dispatchDailyEmailForUser(params: {
           ? "skipped_weekend"
           : "skipped_window",
       detail: check.reason,
+    };
+  }
+
+  // Never send automated daily email on weekends even with forceWindow unless explicitly configured in delivery_days
+  if (
+    (check.dayOfWeek === 6 || check.dayOfWeek === 7) &&
+    !(preferences.delivery_days ?? [1, 2, 3, 4, 5]).includes(check.dayOfWeek)
+  ) {
+    return {
+      userId: preferences.user_id,
+      status: "skipped_weekend",
+      detail: "skipped_weekend",
     };
   }
 
@@ -130,7 +148,6 @@ export async function dispatchDailyEmailForUser(params: {
     .single();
 
   if (claimErr) {
-    // 23505 = unique_violation on idx_unique_daily_email_per_day
     if (claimErr.code === "23505") {
       return {
         userId: preferences.user_id,
@@ -169,34 +186,11 @@ export async function dispatchDailyEmailForUser(params: {
       now,
     });
 
-    if (plan.isWeekend && !preferences.delivery_days.includes(plan.dayOfWeek)) {
-      await admin
-        .from("email_delivery_logs")
-        .update({ status: "skipped_weekend" })
-        .eq("id", logId);
-
-      return {
-        userId: preferences.user_id,
-        status: "skipped_weekend",
-      };
-    }
-
     const rendered = renderDailyEmail(plan);
-    const { messageId } = await sendFn({
-      to: recipient,
-      subject: rendered.subject,
-      html: rendered.html,
-      text: rendered.text,
-    });
-
-    const finalStatus =
-      rendered.kind === "no_classes" ? "no_classes" : "sent";
 
     await admin
       .from("email_delivery_logs")
       .update({
-        status: finalStatus,
-        provider_message_id: messageId,
         payload_summary: {
           classCount: plan.classes.length,
           submissionCount: plan.submissionsDueToday.length,
@@ -206,13 +200,23 @@ export async function dispatchDailyEmailForUser(params: {
       .eq("id", logId);
 
     return {
-      userId: preferences.user_id,
-      status: finalStatus,
-      detail: messageId,
+      status: "ready",
+      delivery: {
+        logId,
+        userId: preferences.user_id,
+        recipient,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        kind: rendered.kind,
+        dateIso: plan.dateIso,
+        classCount: plan.classes.length,
+        submissionCount: plan.submissionsDueToday.length,
+      },
     };
   } catch (err) {
     const errorMessage =
-      err instanceof Error ? err.message : "Unknown delivery failure";
+      err instanceof Error ? err.message : "Failed to prepare daily email.";
 
     await admin
       .from("email_delivery_logs")
@@ -227,5 +231,34 @@ export async function dispatchDailyEmailForUser(params: {
       status: "failed",
       detail: errorMessage,
     };
+  }
+}
+
+export async function recordDeliveryOutcome(params: {
+  admin: SupabaseClient;
+  logId: string;
+  status: "sent" | "no_classes" | "failed";
+  errorMessage?: string | null;
+  providerLabel?: string;
+}): Promise<void> {
+  const {
+    admin,
+    logId,
+    status,
+    errorMessage = null,
+    providerLabel = "apps-script-mailapp",
+  } = params;
+
+  const { error } = await admin
+    .from("email_delivery_logs")
+    .update({
+      status,
+      provider_message_id: status === "failed" ? null : providerLabel,
+      error_message: status === "failed" ? errorMessage : null,
+    })
+    .eq("id", logId);
+
+  if (error) {
+    throw new Error(`Failed to update delivery log: ${error.message}`);
   }
 }

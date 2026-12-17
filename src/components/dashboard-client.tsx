@@ -6,8 +6,8 @@ import {
   CalendarCheck,
   Clock,
   DoorOpen,
+  Eye,
   Mail,
-  Send,
   SlidersHorizontal,
 } from "lucide-react";
 import type { DailySchedulePlan } from "@/lib/email/daily-schedule";
@@ -26,6 +26,14 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Alert } from "@/components/ui/alert";
 
+interface EmailPreviewState {
+  recipient: string;
+  subject: string;
+  html: string;
+  text: string;
+  classCount: number;
+}
+
 export function DashboardClient({
   preferences,
   timetableTitle,
@@ -41,45 +49,43 @@ export function DashboardClient({
   plan: DailySchedulePlan;
   recentLogs: EmailDeliveryLogRecord[];
 }) {
-  const [sending, setSending] = React.useState(false);
-  const [testResult, setTestResult] = React.useState<{
-    type: "success" | "error";
-    text: string;
-  } | null>(null);
+  const [loadingPreview, setLoadingPreview] = React.useState(false);
+  const [preview, setPreview] = React.useState<EmailPreviewState | null>(null);
+  const [previewError, setPreviewError] = React.useState<string | null>(null);
 
-  async function handleSendTestEmail() {
-    setSending(true);
-    setTestResult(null);
+  async function handlePreviewEmail() {
+    setLoadingPreview(true);
+    setPreviewError(null);
 
     try {
       const res = await fetch("/api/email/test", { method: "POST" });
       const json = (await res.json()) as {
         error?: string;
         recipient?: string;
-        messageId?: string;
+        subject?: string;
+        html?: string;
+        text?: string;
         classCount?: number;
       };
 
-      if (!res.ok) {
-        setTestResult({
-          type: "error",
-          text: json.error ?? "Failed to send test email.",
-        });
+      if (!res.ok || !json.html) {
+        setPreviewError(json.error ?? "Failed to generate email preview.");
         return;
       }
 
-      setTestResult({
-        type: "success",
-        text: `Test email sent to ${json.recipient} (ID: ${json.messageId}).`,
+      setPreview({
+        recipient: json.recipient ?? "",
+        subject: json.subject ?? "",
+        html: json.html,
+        text: json.text ?? "",
+        classCount: json.classCount ?? 0,
       });
     } catch (err) {
-      setTestResult({
-        type: "error",
-        text:
-          err instanceof Error ? err.message : "Failed to send test email.",
-      });
+      setPreviewError(
+        err instanceof Error ? err.message : "Failed to generate email preview."
+      );
     } finally {
-      setSending(false);
+      setLoadingPreview(false);
     }
   }
 
@@ -93,16 +99,52 @@ export function DashboardClient({
           </p>
         </div>
 
-        <Button onClick={handleSendTestEmail} disabled={sending}>
-          <Send className="h-4 w-4" aria-hidden="true" />
-          <span>{sending ? "Sending test email..." : "Send Test Email"}</span>
+        <Button onClick={handlePreviewEmail} disabled={loadingPreview}>
+          <Eye className="h-4 w-4" aria-hidden="true" />
+          <span>
+            {loadingPreview ? "Generating preview..." : "Preview Today's Email"}
+          </span>
         </Button>
       </div>
 
-      {testResult ? (
-        <Alert variant={testResult.type === "success" ? "success" : "error"}>
-          {testResult.text}
-        </Alert>
+      {previewError ? <Alert variant="error">{previewError}</Alert> : null}
+
+      {preview ? (
+        <Card className="border-primary/40">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base">
+                  Rendered Email Preview
+                </CardTitle>
+                <CardDescription>
+                  To: <strong>{preview.recipient}</strong> · Subject:{" "}
+                  <strong>{preview.subject}</strong>
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPreview(null)}
+              >
+                Close Preview
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Alert variant="info">
+              To send a live test email directly from your Gmail account, run{" "}
+              <code>sendTestEmail()</code> in your{" "}
+              <strong>Google Apps Script</strong> project.
+            </Alert>
+            <iframe
+              srcDoc={preview.html}
+              title="Rendered morning timetable email preview"
+              sandbox=""
+              className="h-[420px] w-full rounded-lg border border-border bg-white"
+            />
+          </CardContent>
+        </Card>
       ) : null}
 
       {/* Key Status Cards */}
@@ -326,14 +368,15 @@ export function DashboardClient({
               <span>Recent Delivery Logs</span>
             </CardTitle>
             <CardDescription>
-              Latest scheduled and test email dispatches.
+              Latest scheduled and test email dispatches from Google Apps
+              Script.
             </CardDescription>
           </CardHeader>
           <CardContent>
             {recentLogs.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                No emails sent yet. Click &ldquo;Send Test Email&rdquo; above to
-                verify your Resend setup.
+                No emails sent yet. Run <code>sendTestEmail()</code> in your
+                Google Apps Script project to verify Gmail delivery.
               </p>
             ) : (
               <ul className="divide-y divide-border text-xs">

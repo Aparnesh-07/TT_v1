@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Daily Timetable Assistant",
   description:
-    "Automated morning timetable assistant with AI extraction, batch filtering, classroom change resolution, and Resend delivery.",
+    "Automated morning timetable assistant with AI extraction, batch filtering, classroom change resolution, and Google Apps Script Gmail delivery.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -296,7 +296,7 @@ export function SettingsForm({
                           {log.error_message
                             ? log.error_message
                             : log.provider_message_id
-                            ? `Resend ID: ${log.provider_message_id}`
+                            ? `Via: ${log.provider_message_id}`
                             : "—"}
                         </td>
                       </tr>

@@ -1,28 +1,14 @@
-import crypto from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
+import { verifyScriptSecret } from "@/lib/auth/script-secret";
 import { createAdminClient } from "@/lib/supabase/server";
-import { dispatchDailyEmailForUser } from "@/lib/cron/daily-dispatch";
+import {
+  prepareDailyEmailForUser,
+  type PreparedEmailPayload,
+} from "@/lib/cron/daily-dispatch";
 import type { StudentPreferencesRecord } from "@/types/database";
 
-function verifyCronSecret(request: NextRequest): boolean {
-  const expected = process.env.CRON_SECRET;
-  if (!expected) return false;
-
-  const authHeader = request.headers.get("authorization") ?? "";
-  const token = authHeader.startsWith("Bearer ")
-    ? authHeader.slice(7).trim()
-    : "";
-
-  if (!token) return false;
-
-  const a = Buffer.from(token);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
 export async function POST(request: NextRequest) {
-  if (!verifyCronSecret(request)) {
+  if (!verifyScriptSecret(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -42,28 +28,40 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date();
-    const outcomes = [];
+    const deliveries: PreparedEmailPayload[] = [];
+    const skipped: Array<{
+      userId: string;
+      status: string;
+      detail?: string;
+    }> = [];
 
     for (const prefs of (allPrefs ?? []) as StudentPreferencesRecord[]) {
-      const result = await dispatchDailyEmailForUser({
+      const outcome = await prepareDailyEmailForUser({
         admin,
         preferences: prefs,
         now,
         forceWindow,
       });
-      outcomes.push(result);
+
+      if (outcome.status === "ready") {
+        deliveries.push(outcome.delivery);
+      } else {
+        skipped.push(outcome);
+      }
     }
 
     return NextResponse.json({
       processedAt: now.toISOString(),
-      count: outcomes.length,
-      outcomes,
+      deliveries,
+      skipped,
     });
   } catch (err) {
     return NextResponse.json(
       {
         error:
-          err instanceof Error ? err.message : "Cron execution failed.",
+          err instanceof Error
+            ? err.message
+            : "Failed to prepare daily email payload.",
       },
       { status: 500 }
     );

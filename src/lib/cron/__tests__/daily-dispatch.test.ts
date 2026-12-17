@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  dispatchDailyEmailForUser,
   isWithinDeliveryWindow,
+  prepareDailyEmailForUser,
+  recordDeliveryOutcome,
 } from "@/lib/cron/daily-dispatch";
 import type { StudentPreferencesRecord } from "@/types/database";
 
@@ -12,7 +13,7 @@ const PREFS: StudentPreferencesRecord = {
   selected_elective_lab_batch: null,
   selected_common_lab_batch: null,
   selected_division: null,
-  delivery_email: "student@example.com",
+  delivery_email: "student@gmail.com",
   delivery_time: "07:00:00",
   timezone: "Asia/Kolkata",
   delivery_days: [1, 2, 3, 4, 5],
@@ -22,9 +23,9 @@ const PREFS: StudentPreferencesRecord = {
   updated_at: "",
 };
 
-describe("Daily Cron Scheduling & Idempotency", () => {
-  it("matches 07:00 AM IST (01:30 UTC) on weekdays and rejects out-of-window times", () => {
-    // 07:00 IST Monday
+describe("Google Apps Script Daily Dispatch & Idempotency", () => {
+  it("matches the 07:00-07:59 IST window on weekdays and rejects outside hours", () => {
+    // 07:00 IST Monday (01:30 UTC)
     expect(
       isWithinDeliveryWindow(new Date("2026-12-21T01:30:00.000Z"), PREFS)
     ).toEqual({
@@ -34,9 +35,9 @@ describe("Daily Cron Scheduling & Idempotency", () => {
       dayOfWeek: 1,
     });
 
-    // 07:05 IST Monday (within 15-min tolerance)
+    // 07:45 IST Monday (within 60-min Apps Script hour trigger window)
     expect(
-      isWithinDeliveryWindow(new Date("2026-12-21T01:35:00.000Z"), PREFS)
+      isWithinDeliveryWindow(new Date("2026-12-21T02:15:00.000Z"), PREFS)
         .shouldRun
     ).toBe(true);
 
@@ -46,15 +47,14 @@ describe("Daily Cron Scheduling & Idempotency", () => {
         .shouldRun
     ).toBe(false);
 
-    // 07:15 IST Monday (past window)
+    // 08:00 IST Monday (past window)
     expect(
-      isWithinDeliveryWindow(new Date("2026-12-21T01:45:00.000Z"), PREFS)
+      isWithinDeliveryWindow(new Date("2026-12-21T02:30:00.000Z"), PREFS)
         .shouldRun
     ).toBe(false);
   });
 
   it("skips Saturday and Sunday in Asia/Kolkata", () => {
-    // 07:00 IST Saturday
     const sat = isWithinDeliveryWindow(
       new Date("2026-12-19T01:30:00.000Z"),
       PREFS
@@ -62,7 +62,6 @@ describe("Daily Cron Scheduling & Idempotency", () => {
     expect(sat.shouldRun).toBe(false);
     expect(sat.reason).toBe("skipped_weekend");
 
-    // 07:00 IST Sunday
     const sun = isWithinDeliveryWindow(
       new Date("2026-12-20T01:30:00.000Z"),
       PREFS
@@ -72,7 +71,6 @@ describe("Daily Cron Scheduling & Idempotency", () => {
   });
 
   it("prevents duplicate daily emails when idempotency unique index rejects insert", async () => {
-    const sendFn = vi.fn();
     const fakeAdmin = {
       from: (table: string) => {
         if (table === "email_delivery_logs") {
@@ -89,21 +87,19 @@ describe("Daily Cron Scheduling & Idempotency", () => {
         }
         throw new Error(`Unexpected table query: ${table}`);
       },
-    } as unknown as Parameters<typeof dispatchDailyEmailForUser>[0]["admin"];
+    } as unknown as Parameters<typeof prepareDailyEmailForUser>[0]["admin"];
 
-    const outcome = await dispatchDailyEmailForUser({
+    const outcome = await prepareDailyEmailForUser({
       admin: fakeAdmin,
       preferences: PREFS,
       now: new Date("2026-12-21T01:30:00.000Z"),
-      sendFn,
     });
 
     expect(outcome.status).toBe("already_sent");
-    expect(sendFn).not.toHaveBeenCalled();
   });
 
-  it("records failed status on Resend error so retries can succeed later", async () => {
-    const updatePayloads: Array<Record<string, unknown>> = [];
+  it("prepares rendered payload and records MailApp failure or success cleanly", async () => {
+    const logUpdates: Array<Record<string, unknown>> = [];
 
     const emptyQuery = {
       select: () => emptyQuery,
@@ -125,29 +121,40 @@ describe("Daily Cron Scheduling & Idempotency", () => {
               }),
             }),
             update: (payload: Record<string, unknown>) => {
-              updatePayloads.push(payload);
+              logUpdates.push(payload);
               return { eq: async () => ({ error: null }) };
             },
           };
         }
         return emptyQuery;
       },
-    } as unknown as Parameters<typeof dispatchDailyEmailForUser>[0]["admin"];
+    } as unknown as Parameters<typeof prepareDailyEmailForUser>[0]["admin"];
 
-    const outcome = await dispatchDailyEmailForUser({
+    const prepared = await prepareDailyEmailForUser({
       admin: fakeAdmin,
       preferences: PREFS,
       now: new Date("2026-12-21T01:30:00.000Z"),
-      sendFn: async () => {
-        throw new Error("Resend 503 outage");
-      },
     });
 
-    expect(outcome.status).toBe("failed");
-    expect(outcome.detail).toContain("Resend 503 outage");
-    expect(updatePayloads[0]).toEqual({
+    expect(prepared.status).toBe("ready");
+    if (prepared.status === "ready") {
+      expect(prepared.delivery.logId).toBe("log-1");
+      expect(prepared.delivery.recipient).toBe("student@gmail.com");
+      expect(prepared.delivery.subject).toBe("No Classes Today");
+      expect(prepared.delivery.html).toContain("No Classes Today");
+    }
+
+    await recordDeliveryOutcome({
+      admin: fakeAdmin,
+      logId: "log-1",
       status: "failed",
-      error_message: "Resend 503 outage",
+      errorMessage: "MailApp quota exceeded",
+    });
+
+    expect(logUpdates.at(-1)).toEqual({
+      status: "failed",
+      provider_message_id: null,
+      error_message: "MailApp quota exceeded",
     });
   });
 });
