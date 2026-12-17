@@ -175,6 +175,35 @@ function nullIfEmpty(val: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map((n) => Number.parseInt(n, 10));
+  return h * 60 + m;
+}
+
+interface ParsedTimeSlot {
+  start_time: string;
+  end_time: string;
+}
+
+function parseTimeSlots(rawSlots: unknown): ParsedTimeSlot[] {
+  if (!Array.isArray(rawSlots)) return [];
+  const slots: ParsedTimeSlot[] = [];
+  for (const item of rawSlots) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const start =
+      typeof rec.start_time === "string"
+        ? normalizeTimeString(rec.start_time)
+        : "";
+    const end =
+      typeof rec.end_time === "string" ? normalizeTimeString(rec.end_time) : "";
+    if (TIME_REGEX.test(start) && TIME_REGEX.test(end) && end > start) {
+      slots.push({ start_time: start, end_time: end });
+    }
+  }
+  return slots.sort((a, b) => a.start_time.localeCompare(b.start_time));
+}
+
 /**
  * Normalizes raw LLM JSON output before running strict Zod validation.
  * Handles common formatting variations (12h times, day names, empty strings, duplicate batch tags)
@@ -189,6 +218,7 @@ export function parseAndNormalizeTimetableExtraction(
 
   const obj = raw as Record<string, unknown>;
   const warnings = cleanStringArray(obj.extraction_warnings);
+  const timeSlots = parseTimeSlots(obj.time_slots);
 
   const rawSessions = Array.isArray(obj.sessions) ? obj.sessions : [];
   const normalizedSessions = rawSessions
@@ -279,6 +309,41 @@ export function parseAndNormalizeTimetableExtraction(
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  // If time_slots were extracted and a single-period practical (< 80 mins) sits right before
+  // a back-to-back contiguous slot (0-min gap) that has no sessions on that day, extend it to span both periods.
+  if (timeSlots.length >= 2) {
+    let extendedAny = false;
+    for (const s of normalizedSessions) {
+      if (s.class_type !== "practical") continue;
+      const dur = toMinutes(s.end_time) - toMinutes(s.start_time);
+      if (dur >= 80) continue;
+
+      const slotIdx = timeSlots.findIndex(
+        (slot) => slot.start_time === s.start_time && slot.end_time === s.end_time
+      );
+      if (slotIdx === -1 || slotIdx + 1 >= timeSlots.length) continue;
+
+      const nextSlot = timeSlots[slotIdx + 1];
+      if (nextSlot.start_time !== s.end_time) continue; // separated by a break, not merged
+
+      const nextSlotOccupied = normalizedSessions.some(
+        (other) =>
+          other.day_of_week === s.day_of_week &&
+          other.start_time < nextSlot.end_time &&
+          other.end_time > nextSlot.start_time
+      );
+      if (!nextSlotOccupied) {
+        s.end_time = nextSlot.end_time;
+        extendedAny = true;
+      }
+    }
+    if (extendedAny) {
+      warnings.push(
+        "Extended single-period practical sessions into their contiguous empty second period (2-hour lab blocks). Please confirm timings in the preview."
+      );
+    }
+  }
 
   // Derive or enrich elective_groups & common_lab_batches from sessions if omitted
   const electiveGroupMap = new Map<

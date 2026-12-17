@@ -14,7 +14,7 @@ export function getAIExtractionProvider(): AIExtractionProvider {
       }
       return new GeminiExtractionProvider(
         apiKey,
-        process.env.GEMINI_MODEL || "gemini-3.5-flash"
+        process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"
       );
     }
     default:

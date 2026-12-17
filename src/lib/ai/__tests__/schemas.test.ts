@@ -100,6 +100,41 @@ describe("AI Timetable Extraction Schema & Normalization", () => {
     expect(result.extraction_warnings.length).toBeGreaterThan(0);
   });
 
+  it("extends a 1-slot practical into a contiguous empty second slot when time_slots are present", () => {
+    const raw = {
+      time_slots: [
+        { start_time: "07:45", end_time: "08:40" },
+        { start_time: "08:40", end_time: "09:35" },
+        { start_time: "09:50", end_time: "10:45" },
+      ],
+      sessions: [
+        {
+          day_of_week: 2,
+          start_time: "07:45",
+          end_time: "08:40",
+          subject_abbreviation: "DL",
+          class_type: "practical",
+          original_room: "W507",
+          elective_group_code: "DL",
+          applicable_elective_lab_batches: ["DL3"],
+        },
+        {
+          day_of_week: 2,
+          start_time: "09:50",
+          end_time: "10:45",
+          subject_abbreviation: "HCI",
+          class_type: "lecture",
+          original_room: "W406",
+          elective_group_code: "HCI",
+        },
+      ],
+    };
+
+    const result = parseAndNormalizeTimetableExtraction(raw);
+    expect(result.sessions[0].start_time).toBe("07:45");
+    expect(result.sessions[0].end_time).toBe("09:35");
+  });
+
   it("throws when zero valid sessions remain", () => {
     expect(() =>
       parseAndNormalizeTimetableExtraction({ sessions: [] })

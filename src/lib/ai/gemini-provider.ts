@@ -1,4 +1,9 @@
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  Type,
+  type Schema,
+} from "@google/genai";
 import type {
   AIExtractionProvider,
   ExtractionDocumentInput,
@@ -18,6 +23,17 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
     branch: { type: Type.STRING, nullable: true },
     academic_term: { type: Type.STRING, nullable: true },
     academic_year: { type: Type.STRING, nullable: true },
+    time_slots: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          start_time: { type: Type.STRING },
+          end_time: { type: Type.STRING },
+        },
+        required: ["start_time", "end_time"],
+      },
+    },
     elective_groups: {
       type: Type.ARRAY,
       items: {
@@ -31,21 +47,6 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
       },
     },
     common_lab_batches: { type: Type.ARRAY, items: { type: Type.STRING } },
-    divisions: { type: Type.ARRAY, items: { type: Type.STRING } },
-    subjects: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          abbreviation: { type: Type.STRING },
-          full_name: { type: Type.STRING, nullable: true },
-          subject_type: { type: Type.STRING, enum: ["common", "elective"] },
-          elective_group_code: { type: Type.STRING, nullable: true },
-          professor_initials: { type: Type.STRING, nullable: true },
-        },
-        required: ["abbreviation", "subject_type"],
-      },
-    },
     sessions: {
       type: Type.ARRAY,
       items: {
@@ -55,7 +56,6 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
           start_time: { type: Type.STRING },
           end_time: { type: Type.STRING },
           subject_abbreviation: { type: Type.STRING },
-          subject_full_name: { type: Type.STRING, nullable: true },
           class_type: {
             type: Type.STRING,
             enum: ["lecture", "practical", "tutorial", "other"],
@@ -63,7 +63,6 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
           original_room: { type: Type.STRING, nullable: true },
           professor_initials: { type: Type.STRING, nullable: true },
           elective_group_code: { type: Type.STRING, nullable: true },
-          applicable_batches: { type: Type.ARRAY, items: { type: Type.STRING } },
           applicable_elective_lab_batches: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
@@ -73,7 +72,6 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
             items: { type: Type.STRING },
           },
           is_common_to_all: { type: Type.BOOLEAN },
-          notes: { type: Type.STRING, nullable: true },
           confidence: { type: Type.STRING, enum: ["high", "medium", "low"] },
           uncertainty_reason: { type: Type.STRING, nullable: true },
         },
@@ -83,6 +81,8 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
           "end_time",
           "subject_abbreviation",
           "class_type",
+          "original_room",
+          "professor_initials",
           "is_common_to_all",
           "confidence",
         ],
@@ -90,7 +90,13 @@ const TIMETABLE_RESPONSE_SCHEMA: Schema = {
     },
     extraction_warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
   },
-  required: ["title", "sessions", "elective_groups", "common_lab_batches"],
+  required: [
+    "title",
+    "time_slots",
+    "sessions",
+    "elective_groups",
+    "common_lab_batches",
+  ],
 };
 
 const CLASSROOM_NOTICE_SCHEMA: Schema = {
@@ -117,22 +123,32 @@ const CLASSROOM_NOTICE_SCHEMA: Schema = {
   required: ["mappings", "extraction_warnings"],
 };
 
-const TIMETABLE_EXTRACTION_PROMPT = `You are a precision academic timetable parser. Analyze the spatial grid structure of the uploaded college timetable image or PDF carefully.
+const TIMETABLE_EXTRACTION_PROMPT = `You are a precision academic timetable parser. Analyze the 2D grid structure of this college timetable image or PDF carefully.
 
-CRITICAL PARSING RULES:
-1. Understand the 2D table layout (columns/rows for days Monday=1 through Sunday=7, and time intervals).
-2. MERGED / MULTI-PERIOD CELLS: If a class or lab spans multiple consecutive period columns or rows (for example, a 2-hour lab spanning 09:50-10:45 and 10:45-11:40), compute the true combined start_time ("09:50") and end_time ("11:40") in 24-hour HH:MM format. Note: afternoon college times like 1:30 or 2:25 are 13:30 and 14:25 in 24-hour format.
-3. MULTI-BATCH / MULTI-ELECTIVE CELLS: If a single grid cell contains multiple parallel batches or electives (e.g., "A1: CN (RK) W302 / A2: OS (DV) W303" or "DL3 (W401) / HCI2 (W402)"), emit SEPARATE session objects for each batch/elective at that same day and time slot.
-4. ELECTIVES VS COMMON SUBJECTS:
-   - Identify mutually exclusive department electives (e.g., MAP, GT, DL, HCI — do NOT assume fixed names; extract whatever elective groups exist in this timetable).
-   - Assign "elective_group_code" to elective lectures and elective labs.
-   - Put elective-specific lab batch codes (e.g., DL3, HCI2, MAP1) in "applicable_elective_lab_batches".
-   - Put common-subject lab batch codes (e.g., A1, A2, A3) in "applicable_common_lab_batches" and leave "elective_group_code" null.
-   - For lectures or tutorials applicable to the entire class (not restricted to a batch or elective), set "is_common_to_all" to true.
-   - Populate top-level "elective_groups" (with each group's code, optional full name, and associated lab_batches) and "common_lab_batches" from the timetable.
-5. METADATA & LEGEND: Check headers, footers, and legend tables for department, branch, academic term, academic year, full subject names, and professor initials.
-6. EMPTY / BREAK CELLS: Ignore lunch breaks, recess, and empty slots.
-7. UNCERTAINTY: Whenever text is blurry, cut off, ambiguous, or missing a room/professor/batch, set confidence to "medium" or "low" and explain concisely in "uncertainty_reason".`;
+RULES:
+1. TIME SLOTS & 24-HOUR FORMAT:
+   - First extract every column/row period header in order into "time_slots" using 24-hour HH:MM format.
+   - In morning-to-evening college timetables (e.g. 7:45 AM to 6:20 PM), afternoon hours 1:00 through 6:59 are ALWAYS PM (13:00 through 18:59): e.g. 12:35-1:30 => 12:35 to 13:30, 1:30-2:25 => 13:30 to 14:25, 2:25-3:20 => 14:25 to 15:20.
+   - Days: MON=1, TUE=2, WED=3, THU=4, FRI=5, SAT=6, SUN=7.
+
+2. MERGED MULTI-PERIOD CELLS (LABS / PRACTICALS):
+   - Inspect horizontal and vertical grid lines! When a cell spans two consecutive period columns without a vertical divider between them (common for 2-hour practical/lab sessions), set start_time to the start of the FIRST spanned column and end_time to the end of the LAST spanned column (e.g., 07:45-09:35 or 09:50-11:40).
+
+3. CELL NOTATION PATTERNS (CRITICAL FOR ROOMS & ELECTIVES):
+   - Common lecture (typically 2 lines): Line 1 = SUBJECT (e.g., "CC"), Line 2 = "PROF ROOM" (e.g., "VKP W405" => professor_initials="VKP", original_room="W405", class_type="lecture", is_common_to_all=true).
+   - Multi-elective lecture cell (multiple elective choices stacked in one cell, often formatted as "<ELECTIVE> ." on one line and "<PROF> <ROOM>" on the next line):
+     * Emit a SEPARATE "lecture" session for each elective in that cell.
+     * Set elective_group_code to that elective abbreviation (do NOT hardcode names; extract whatever elective codes exist), professor_initials, original_room, is_common_to_all=false, and applicable_elective_lab_batches=[].
+   - Lab / practical lines (typically 4 tokens on one line: "<SUBJECT> <PROF> <ROOM> <BATCH>"):
+     * ALWAYS extract original_room (alphanumeric room codes like "W5066", "W507", "W408A", "W5013", "D103"). Never omit the room number when a room token is present!
+     * Emit a SEPARATE "practical" session for each line in the cell.
+     * Distinguish ELECTIVE lab batches vs COMMON lab batches:
+       - If the batch token corresponds to an elective (for example, prefixed with an elective code + number such as "DL3", "DL1", "HCI2", "MAP1", "GT2"), set class_type="practical", elective_group_code to that elective's code (e.g., "DL"), applicable_elective_lab_batches=["DL3"], applicable_common_lab_batches=[], and is_common_to_all=false.
+       - If the batch token is a common-subject lab batch (such as "A1", "A2", "A3", "B1"), set class_type="practical", elective_group_code=null, applicable_common_lab_batches=["A1"], applicable_elective_lab_batches=[], and is_common_to_all=false.
+
+4. TOP-LEVEL SUMMARY & UNCERTAINTY:
+   - Populate "elective_groups" (each discovered elective code and its associated lab_batches) and "common_lab_batches".
+   - Ignore empty cells and breaks. If text is blurry or a room/batch is genuinely missing, set confidence="medium" or "low" and explain in "uncertainty_reason".`;
 
 const CLASSROOM_NOTICE_PROMPT = `You are a precision document parser extracting classroom shift/change mappings from a college notice image or PDF.
 
@@ -142,47 +158,98 @@ RULES:
 3. Extract a short descriptive title if present (e.g., "Exam Week Room Shifting Notice").
 4. If any room code is blurry or ambiguous, set confidence to "medium" or "low" and note why in "uncertainty_reason".`;
 
+const DEFAULT_FAST_MODEL = "gemini-3.5-flash-lite";
+
 export class GeminiExtractionProvider implements AIExtractionProvider {
   readonly name = "gemini";
   private readonly client: GoogleGenAI;
   private readonly model: string;
 
-  constructor(apiKey: string, model = process.env.GEMINI_MODEL || "gemini-3.5-flash") {
+  constructor(
+    apiKey: string,
+    model = process.env.GEMINI_MODEL || DEFAULT_FAST_MODEL
+  ) {
     this.client = new GoogleGenAI({ apiKey });
     this.model = model;
+  }
+
+  private async generateJson(
+    prompt: string,
+    input: ExtractionDocumentInput,
+    schema: Schema
+  ): Promise<string> {
+    const candidateModels = Array.from(
+      new Set([this.model, DEFAULT_FAST_MODEL])
+    );
+
+    let lastError: unknown = null;
+
+    for (const modelName of candidateModels) {
+      const timeoutMs =
+        modelName === DEFAULT_FAST_MODEL ? 45000 : 25000;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const response = await this.client.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { text: prompt },
+                  {
+                    inlineData: {
+                      data: input.buffer.toString("base64"),
+                      mimeType: input.mimeType,
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              temperature: 0.1,
+              responseMimeType: "application/json",
+              responseSchema: schema,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              abortSignal: AbortSignal.timeout(timeoutMs),
+            },
+          });
+
+          if (!response.text) {
+            throw new Error(`Gemini (${modelName}) returned an empty response.`);
+          }
+          return response.text;
+        } catch (err) {
+          lastError = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          const isTransient =
+            msg.includes("503") ||
+            msg.includes("UNAVAILABLE") ||
+            msg.includes("aborted") ||
+            msg.includes("timeout");
+
+          if (!isTransient) {
+            throw err;
+          }
+          // Brief backoff before retrying or falling back to fast model
+          await new Promise((r) => setTimeout(r, 800));
+        }
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Gemini extraction failed after retries.");
   }
 
   async extractTimetable(
     input: ExtractionDocumentInput
   ): Promise<TimetableExtractionResult> {
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { text: TIMETABLE_EXTRACTION_PROMPT },
-            {
-              inlineData: {
-                data: input.buffer.toString("base64"),
-                mimeType: input.mimeType,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-        responseSchema: TIMETABLE_RESPONSE_SCHEMA,
-      },
-    });
-
-    const text = response.text;
-    if (!text) {
-      throw new Error("Gemini returned an empty response while extracting timetable.");
-    }
-
+    const text = await this.generateJson(
+      TIMETABLE_EXTRACTION_PROMPT,
+      input,
+      TIMETABLE_RESPONSE_SCHEMA
+    );
     const parsed = JSON.parse(text) as unknown;
     return parseAndNormalizeTimetableExtraction(parsed);
   }
@@ -190,34 +257,11 @@ export class GeminiExtractionProvider implements AIExtractionProvider {
   async extractClassroomNotice(
     input: ExtractionDocumentInput
   ): Promise<ClassroomNoticeExtractionResult> {
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { text: CLASSROOM_NOTICE_PROMPT },
-            {
-              inlineData: {
-                data: input.buffer.toString("base64"),
-                mimeType: input.mimeType,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-        responseSchema: CLASSROOM_NOTICE_SCHEMA,
-      },
-    });
-
-    const text = response.text;
-    if (!text) {
-      throw new Error("Gemini returned an empty response while extracting notice.");
-    }
-
+    const text = await this.generateJson(
+      CLASSROOM_NOTICE_PROMPT,
+      input,
+      CLASSROOM_NOTICE_SCHEMA
+    );
     const parsed = JSON.parse(text) as unknown;
     return parseAndNormalizeClassroomNotice(parsed);
   }

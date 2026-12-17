@@ -362,3 +362,12 @@ create policy "Users manage own classroom notice files"
     bucket_id = 'classroom-notices'
     and (storage.foldername(name))[1] = auth.uid()::text
   );
+
+-- =============================================================================
+-- Explicit Role Grants (ensures PostgREST works regardless of project defaults)
+-- =============================================================================
+
+grant usage on schema public to anon, authenticated, service_role;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant all on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to authenticated, service_role;

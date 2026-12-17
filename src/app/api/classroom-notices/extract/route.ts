@@ -6,6 +6,8 @@ import {
   validateUploadedFile,
 } from "@/lib/uploads/validation";
 
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   try {
     const supabase = await createClient();
