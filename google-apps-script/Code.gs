@@ -137,11 +137,25 @@ function sendDailyTimetableEmail() {
 
 /**
  * Manual test-email function to verify Gmail MailApp delivery and backend logging
- * before enabling the daily 07:00 AM IST trigger.
+ * for the owner account before enabling the daily 07:00 AM IST trigger.
  */
 function sendTestEmail() {
   var cfg = getConfig_();
   var data = postBackend_(cfg.baseUrl + "/api/email/test", cfg.secret, {});
+  deliverBatch_(cfg, data.deliveries);
+}
+
+/**
+ * Manual test-email function that sends a personalized [Test] email to the owner
+ * AND every enabled classmate in Shared Recipients (/recipients) at once.
+ */
+function sendTestEmailToAllRecipients() {
+  var cfg = getConfig_();
+  var data = postBackend_(
+    cfg.baseUrl + "/api/email/test?allRecipients=true",
+    cfg.secret,
+    {}
+  );
   deliverBatch_(cfg, data.deliveries);
 }
 
