@@ -32,6 +32,7 @@ export interface PlannedSubmissionItem {
 }
 
 export interface DailySchedulePlan {
+  recipientName?: string | null;
   dateIso: string;
   dayOfWeek: number;
   weekdayName: string;
@@ -50,6 +51,7 @@ export function buildDailySchedulePlan(params: {
   preferences: StudentPreferencesRecord;
   notices: NoticeWithMappings[];
   submissions: SubmissionRecord[];
+  recipientName?: string | null;
   now?: Date;
 }): DailySchedulePlan {
   const timezone = params.preferences.timezone || "Asia/Kolkata";
@@ -106,6 +108,7 @@ export function buildDailySchedulePlan(params: {
     }));
 
   return {
+    recipientName: params.recipientName ?? null,
     dateIso: zoned.dateIso,
     dayOfWeek: zoned.dayOfWeek,
     weekdayName: zoned.weekdayName,

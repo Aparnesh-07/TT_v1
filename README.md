@@ -43,7 +43,9 @@ Required variables:
 
 ### 3. Apply Supabase Database Migration
 
-In your Supabase Dashboard **SQL Editor**, run [`supabase/migrations/0001_initial_schema.sql`](supabase/migrations/0001_initial_schema.sql) to create all tables, indexes, idempotency constraints, RLS policies, role grants, and private storage buckets (`timetables`, `classroom-notices`).
+In your Supabase Dashboard **SQL Editor**, run:
+1. [`supabase/migrations/0001_initial_schema.sql`](supabase/migrations/0001_initial_schema.sql) to create all tables, indexes, idempotency constraints, RLS policies, role grants, and private storage buckets (`timetables`, `classroom-notices`).
+2. [`supabase/migrations/0002_shared_recipients.sql`](supabase/migrations/0002_shared_recipients.sql) to enable adding classmates on `/recipients` sharing your active timetable and room notices with per-recipient daily idempotency.
 
 ### 4. Run Locally & Run Tests
 

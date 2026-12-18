@@ -5,6 +5,7 @@ import { renderDailyEmail } from "@/lib/email/template";
 import { getZonedParts, parseTimeToMinutes } from "@/lib/time/tz";
 import { loadActiveTimetableBundle } from "@/lib/timetable/persistence";
 import type {
+  EmailRecipientRecord,
   StudentPreferencesRecord,
   SubmissionRecord,
 } from "@/types/database";
@@ -70,6 +71,7 @@ export function isWithinDeliveryWindow(
 export interface PreparedEmailPayload {
   logId: string;
   userId: string;
+  recipientId: string | null;
   recipient: string;
   subject: string;
   html: string;
@@ -88,60 +90,48 @@ export type PrepareDailyOutcome =
   | {
       status: "skipped_weekend" | "skipped_window" | "already_sent" | "failed";
       userId: string;
+      recipient?: string;
       detail?: string;
     };
 
-export async function prepareDailyEmailForUser(params: {
+async function prepareSingleTarget(params: {
   admin: SupabaseClient;
-  preferences: StudentPreferencesRecord;
-  now?: Date;
-  forceWindow?: boolean;
+  ownerPrefs: StudentPreferencesRecord;
+  targetPrefs: StudentPreferencesRecord;
+  recipientEmail: string;
+  recipientId: string | null;
+  recipientName: string | null;
+  includeSubmissions: boolean;
+  dateIso: string;
+  now: Date;
+  bundle: Awaited<ReturnType<typeof loadActiveTimetableBundle>>;
+  notices: Awaited<ReturnType<typeof loadNoticesWithMappings>>;
+  submissions: SubmissionRecord[];
 }): Promise<PrepareDailyOutcome> {
-  const { admin, preferences, forceWindow = false } = params;
-  const now = params.now ?? new Date();
+  const {
+    admin,
+    ownerPrefs,
+    targetPrefs,
+    recipientEmail,
+    recipientId,
+    recipientName,
+    includeSubmissions,
+    dateIso,
+    now,
+    bundle,
+    notices,
+    submissions,
+  } = params;
 
-  const check = isWithinDeliveryWindow(now, preferences);
-  if (!check.shouldRun && !forceWindow) {
-    return {
-      userId: preferences.user_id,
-      status:
-        check.reason === "skipped_weekend"
-          ? "skipped_weekend"
-          : "skipped_window",
-      detail: check.reason,
-    };
-  }
-
-  // Never send automated daily email on weekends even with forceWindow unless explicitly configured in delivery_days
-  if (
-    (check.dayOfWeek === 6 || check.dayOfWeek === 7) &&
-    !(preferences.delivery_days ?? [1, 2, 3, 4, 5]).includes(check.dayOfWeek)
-  ) {
-    return {
-      userId: preferences.user_id,
-      status: "skipped_weekend",
-      detail: "skipped_weekend",
-    };
-  }
-
-  const recipient = preferences.delivery_email?.trim();
-  if (!recipient) {
-    return {
-      userId: preferences.user_id,
-      status: "failed",
-      detail: "Missing delivery_email in student_preferences.",
-    };
-  }
-
-  // Claim idempotency slot in email_delivery_logs
   const { data: claimRow, error: claimErr } = await admin
     .from("email_delivery_logs")
     .insert({
-      user_id: preferences.user_id,
-      scheduled_date: check.dateIso,
-      scheduled_time: preferences.delivery_time,
+      user_id: ownerPrefs.user_id,
+      recipient_id: recipientId,
+      scheduled_date: dateIso,
+      scheduled_time: ownerPrefs.delivery_time,
       delivery_type: "daily",
-      recipient,
+      recipient: recipientEmail,
       status: "processing",
     })
     .select("id")
@@ -150,13 +140,15 @@ export async function prepareDailyEmailForUser(params: {
   if (claimErr) {
     if (claimErr.code === "23505") {
       return {
-        userId: preferences.user_id,
+        userId: ownerPrefs.user_id,
+        recipient: recipientEmail,
         status: "already_sent",
-        detail: `Already processed for ${check.dateIso}`,
+        detail: `Already processed for ${dateIso}`,
       };
     }
     return {
-      userId: preferences.user_id,
+      userId: ownerPrefs.user_id,
+      recipient: recipientEmail,
       status: "failed",
       detail: claimErr.message,
     };
@@ -165,24 +157,12 @@ export async function prepareDailyEmailForUser(params: {
   const logId = claimRow.id as string;
 
   try {
-    const [bundle, notices, submissionsRes] = await Promise.all([
-      loadActiveTimetableBundle(admin, preferences.user_id),
-      loadNoticesWithMappings(admin, preferences.user_id),
-      admin
-        .from("submissions")
-        .select("*")
-        .eq("user_id", preferences.user_id),
-    ]);
-
-    if (submissionsRes.error) {
-      throw new Error(submissionsRes.error.message);
-    }
-
     const plan = buildDailySchedulePlan({
       bundle,
-      preferences,
+      preferences: targetPrefs,
       notices,
-      submissions: (submissionsRes.data ?? []) as SubmissionRecord[],
+      submissions: includeSubmissions ? submissions : [],
+      recipientName,
       now,
     });
 
@@ -203,8 +183,9 @@ export async function prepareDailyEmailForUser(params: {
       status: "ready",
       delivery: {
         logId,
-        userId: preferences.user_id,
-        recipient,
+        userId: ownerPrefs.user_id,
+        recipientId,
+        recipient: recipientEmail,
         subject: rendered.subject,
         html: rendered.html,
         text: rendered.text,
@@ -227,11 +208,156 @@ export async function prepareDailyEmailForUser(params: {
       .eq("id", logId);
 
     return {
-      userId: preferences.user_id,
+      userId: ownerPrefs.user_id,
+      recipient: recipientEmail,
       status: "failed",
       detail: errorMessage,
     };
   }
+}
+
+export async function prepareDailyEmailsForOwner(params: {
+  admin: SupabaseClient;
+  preferences: StudentPreferencesRecord;
+  now?: Date;
+  forceWindow?: boolean;
+}): Promise<PrepareDailyOutcome[]> {
+  const { admin, preferences, forceWindow = false } = params;
+  const now = params.now ?? new Date();
+
+  const check = isWithinDeliveryWindow(now, preferences);
+  if (!check.shouldRun && !forceWindow) {
+    return [
+      {
+        userId: preferences.user_id,
+        status:
+          check.reason === "skipped_weekend"
+            ? "skipped_weekend"
+            : "skipped_window",
+        detail: check.reason,
+      },
+    ];
+  }
+
+  if (
+    (check.dayOfWeek === 6 || check.dayOfWeek === 7) &&
+    !(preferences.delivery_days ?? [1, 2, 3, 4, 5]).includes(check.dayOfWeek)
+  ) {
+    return [
+      {
+        userId: preferences.user_id,
+        status: "skipped_weekend",
+        detail: "skipped_weekend",
+      },
+    ];
+  }
+
+  const [bundle, notices, submissionsRes, recipientsRes] = await Promise.all([
+    loadActiveTimetableBundle(admin, preferences.user_id),
+    loadNoticesWithMappings(admin, preferences.user_id),
+    admin.from("submissions").select("*").eq("user_id", preferences.user_id),
+    admin
+      .from("email_recipients")
+      .select("*")
+      .eq("user_id", preferences.user_id)
+      .eq("email_enabled", true)
+      .order("created_at", { ascending: true }),
+  ]);
+
+  if (submissionsRes.error) {
+    throw new Error(submissionsRes.error.message);
+  }
+  if (recipientsRes.error) {
+    throw new Error(recipientsRes.error.message);
+  }
+
+  const submissions = (submissionsRes.data ?? []) as SubmissionRecord[];
+  const recipients = (recipientsRes.data ?? []) as EmailRecipientRecord[];
+  const outcomes: PrepareDailyOutcome[] = [];
+  const seenEmails = new Set<string>();
+
+  const ownerEmail = preferences.delivery_email?.trim();
+  if (ownerEmail) {
+    seenEmails.add(ownerEmail.toLowerCase());
+    outcomes.push(
+      await prepareSingleTarget({
+        admin,
+        ownerPrefs: preferences,
+        targetPrefs: preferences,
+        recipientEmail: ownerEmail,
+        recipientId: null,
+        recipientName: null,
+        includeSubmissions: true,
+        dateIso: check.dateIso,
+        now,
+        bundle,
+        notices,
+        submissions,
+      })
+    );
+  }
+
+  for (const r of recipients) {
+    const email = r.email?.trim();
+    if (!email) continue;
+    const lower = email.toLowerCase();
+    if (seenEmails.has(lower)) continue;
+    seenEmails.add(lower);
+
+    const targetPrefs: StudentPreferencesRecord = {
+      ...preferences,
+      delivery_email: email,
+      selected_elective_code: r.selected_elective_code,
+      selected_elective_lab_batch: r.selected_elective_lab_batch,
+      selected_common_lab_batch: r.selected_common_lab_batch,
+      selected_division: r.selected_division,
+    };
+
+    outcomes.push(
+      await prepareSingleTarget({
+        admin,
+        ownerPrefs: preferences,
+        targetPrefs,
+        recipientEmail: email,
+        recipientId: r.id,
+        recipientName: r.name,
+        includeSubmissions: r.include_submissions,
+        dateIso: check.dateIso,
+        now,
+        bundle,
+        notices,
+        submissions,
+      })
+    );
+  }
+
+  if (outcomes.length === 0) {
+    return [
+      {
+        userId: preferences.user_id,
+        status: "failed",
+        detail: "No delivery email or enabled recipients configured.",
+      },
+    ];
+  }
+
+  return outcomes;
+}
+
+export async function prepareDailyEmailForUser(params: {
+  admin: SupabaseClient;
+  preferences: StudentPreferencesRecord;
+  now?: Date;
+  forceWindow?: boolean;
+}): Promise<PrepareDailyOutcome> {
+  const outcomes = await prepareDailyEmailsForOwner(params);
+  return (
+    outcomes[0] ?? {
+      userId: params.preferences.user_id,
+      status: "failed",
+      detail: "No outcomes generated.",
+    }
+  );
 }
 
 export async function recordDeliveryOutcome(params: {

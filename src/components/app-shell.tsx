@@ -13,6 +13,7 @@ import {
   Menu,
   Settings,
   SlidersHorizontal,
+  Users,
   X,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/timetable", label: "Timetable", icon: CalendarDays },
   { href: "/preferences", label: "Batch Preferences", icon: SlidersHorizontal },
+  { href: "/recipients", label: "Recipients", icon: Users },
   { href: "/classroom-changes", label: "Room Changes", icon: DoorOpen },
   { href: "/submissions", label: "Submissions", icon: CheckSquare },
   { href: "/settings", label: "Settings", icon: Settings },

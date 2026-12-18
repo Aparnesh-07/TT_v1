@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { verifyScriptSecret } from "@/lib/auth/script-secret";
 import { createAdminClient } from "@/lib/supabase/server";
 import {
-  prepareDailyEmailForUser,
+  prepareDailyEmailsForOwner,
   type PreparedEmailPayload,
 } from "@/lib/cron/daily-dispatch";
 import type { StudentPreferencesRecord } from "@/types/database";
@@ -31,22 +31,25 @@ export async function POST(request: NextRequest) {
     const deliveries: PreparedEmailPayload[] = [];
     const skipped: Array<{
       userId: string;
+      recipient?: string;
       status: string;
       detail?: string;
     }> = [];
 
     for (const prefs of (allPrefs ?? []) as StudentPreferencesRecord[]) {
-      const outcome = await prepareDailyEmailForUser({
+      const outcomes = await prepareDailyEmailsForOwner({
         admin,
         preferences: prefs,
         now,
         forceWindow,
       });
 
-      if (outcome.status === "ready") {
-        deliveries.push(outcome.delivery);
-      } else {
-        skipped.push(outcome);
+      for (const outcome of outcomes) {
+        if (outcome.status === "ready") {
+          deliveries.push(outcome.delivery);
+        } else {
+          skipped.push(outcome);
+        }
       }
     }
 

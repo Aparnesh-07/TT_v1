@@ -78,11 +78,27 @@ function deliverBatch_(cfg, deliveries) {
   for (var i = 0; i < deliveries.length; i++) {
     var item = deliveries[i];
     try {
+      var textBody = item.text || "";
+      var htmlBody = item.html || "";
+      if (!textBody && !htmlBody) {
+        throw new Error("Backend returned an empty email body for " + item.recipient);
+      }
+      Logger.log(
+        "Sending to " +
+          item.recipient +
+          " | subject=" +
+          item.subject +
+          " | htmlLen=" +
+          htmlBody.length +
+          " | textLen=" +
+          textBody.length
+      );
+
       MailApp.sendEmail({
         to: item.recipient,
         subject: item.subject,
-        body: item.text,
-        htmlBody: item.html,
+        body: textBody,
+        htmlBody: htmlBody,
       });
 
       var finalStatus = item.kind === "no_classes" ? "no_classes" : "sent";

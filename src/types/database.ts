@@ -125,6 +125,7 @@ export interface SubmissionRecord {
 export interface EmailDeliveryLogRecord {
   id: string;
   user_id: string;
+  recipient_id?: string | null;
   scheduled_date: string;
   scheduled_time: string;
   delivery_type: EmailDeliveryType;
@@ -134,4 +135,19 @@ export interface EmailDeliveryLogRecord {
   error_message: string | null;
   payload_summary: Record<string, unknown> | null;
   created_at: string;
+}
+
+export interface EmailRecipientRecord {
+  id: string;
+  user_id: string;
+  name: string | null;
+  email: string;
+  selected_elective_code: string | null;
+  selected_elective_lab_batch: string | null;
+  selected_common_lab_batch: string | null;
+  selected_division: string | null;
+  include_submissions: boolean;
+  email_enabled: boolean;
+  created_at: string;
+  updated_at: string;
 }

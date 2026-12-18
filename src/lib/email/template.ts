@@ -58,12 +58,15 @@ function classTypeStyle(classType: ClassType): {
 export function renderDailyEmail(plan: DailySchedulePlan): RenderedDailyEmail {
   const hasClasses = plan.classes.length > 0;
   const hasSubmissions = plan.submissionsDueToday.length > 0;
+  const greeting = plan.recipientName?.trim()
+    ? `Good morning, ${plan.recipientName.trim()}!`
+    : "Good morning!";
 
   if (!hasClasses) {
     const subject = "No Classes Today";
 
     const textLines = [
-      "Good morning!",
+      greeting,
       "",
       "You don't have any scheduled classes today.",
     ];
@@ -112,7 +115,7 @@ export function renderDailyEmail(plan: DailySchedulePlan): RenderedDailyEmail {
             <td style="padding:28px 24px;">
               <p style="margin:0 0 8px 0;font-size:12px;font-weight:700;letter-spacing:0.06em;color:#64748b;text-transform:uppercase;">${escapeHtml(plan.formattedDate)}</p>
               <h1 style="margin:0 0 16px 0;font-size:22px;line-height:1.3;color:#0f172a;">No Classes Today</h1>
-              <p style="margin:0 0 12px 0;font-size:15px;line-height:1.6;color:#334155;">Good morning!</p>
+              <p style="margin:0 0 12px 0;font-size:15px;line-height:1.6;color:#334155;">${escapeHtml(greeting)}</p>
               <p style="margin:0;font-size:15px;line-height:1.6;color:#334155;">You don't have any scheduled classes today.</p>
               ${submissionsHtml}
               <p style="margin:24px 0 0 0;font-size:14px;color:#64748b;">Have a great day!</p>
@@ -136,7 +139,7 @@ export function renderDailyEmail(plan: DailySchedulePlan): RenderedDailyEmail {
   const subject = `Your Timetable for Today | ${plan.formattedDate}`;
 
   const textLines: string[] = [
-    "Good morning!",
+    greeting,
     "",
     "Here's your personalized timetable for today.",
     "",
@@ -243,7 +246,7 @@ export function renderDailyEmail(plan: DailySchedulePlan): RenderedDailyEmail {
           </tr>
           <tr>
             <td style="padding:24px;">
-              <p style="margin:0 0 18px 0;font-size:15px;line-height:1.5;color:#334155;">Good morning! Here's your personalized timetable for today.</p>
+              <p style="margin:0 0 18px 0;font-size:15px;line-height:1.5;color:#334155;">${escapeHtml(greeting)} Here's your personalized timetable for today.</p>
               ${classCardsHtml}
               ${submissionsHtml}
               <p style="margin:24px 0 0 0;font-size:14px;color:#64748b;">Have a productive day!</p>
